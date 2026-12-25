@@ -35,6 +35,23 @@ function groupByMonth(entries) {
   return [...months.values()];
 }
 
+function TotalsBar({ label, totals }) {
+  return (
+    <div className="flex flex-col gap-x-3 gap-y-1 bg-zinc-600 px-4 py-1 text-sm text-white sm:flex-row sm:items-center sm:justify-end">
+      {label && <span className="font-semibold sm:mr-auto">{label}</span>}
+      <div className="flex items-center justify-between gap-6 sm:justify-start">
+        <span className="font-medium text-slate-50">Total Income</span>
+        <span className="font-medium text-emerald-300">{currencyFormatter.format(totals.income)}</span>
+      </div>
+      <div className="hidden h-5 w-px bg-slate-200 sm:block" />
+      <div className="flex items-center justify-between gap-6 sm:justify-start">
+        <span className="font-medium text-slate-50">Total Expense</span>
+        <span className="font-medium text-rose-300">{currencyFormatter.format(totals.expense)}</span>
+      </div>
+    </div>
+  );
+}
+
 /**
  * Spec section 5.3 — filterable history in month blocks, search, pagination,
  * color-coded amounts, edit/delete actions. "View receipt" opens the stored
@@ -315,73 +332,62 @@ export default function ExpenseHistoryPage() {
             <section
               key={month.key}
               aria-label={month.label}
-              className="overflow-x-auto rounded-lg border bg-white shadow-sm"
+              className="overflow-hidden rounded-lg border bg-white shadow-sm"
             >
-              <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1 border-b border-gray-200 px-4 py-2 text-sm">
-                <h3 className="font-semibold text-gray-800">{month.label}</h3>
-                <div className="flex gap-4 font-medium">
-                  {monthTotals.get(month.key).income > 0 && (
-                    <span className="text-emerald-600">
-                      +{currencyFormatter.format(monthTotals.get(month.key).income)}
-                    </span>
-                  )}
-                  {monthTotals.get(month.key).expense > 0 && (
-                    <span className="text-red-600">
-                      -{currencyFormatter.format(monthTotals.get(month.key).expense)}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <table className="w-full min-w-[40rem] table-fixed text-sm">
-                <thead className="bg-gray-50 text-left text-gray-500">
-                  <tr>
-                    <th className="w-28 px-4 py-2">Date</th>
-                    <th className="px-4 py-2">Name</th>
-                    <th className="w-36 px-4 py-2">Category</th>
-                    <th className="w-32 px-4 py-2">Source</th>
-                    <th className="w-36 px-4 py-2 text-right">Amount</th>
-                    <th className="w-20 px-4 py-2"></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {month.entries.map((entry) => (
-                    <tr key={entry.id} className="border-t border-gray-200">
-                      <td className="px-4 py-2 text-gray-600">
-                        {formatPurchaseDate(entry.date)}
-                      </td>
-                      <td className="break-words px-4 py-2 text-gray-800">{entry.name}</td>
-                      <td className="px-4 py-2 text-gray-600">{entry.category}</td>
-                      <td className="px-4 py-2 text-gray-500">
-                        {entry.source === 'receipt' ? (
-                          <button
-                            onClick={() => handleViewReceipt(entry.receiptId)}
-                            className="text-blue-600 hover:underline"
-                          >
-                            View receipt
-                          </button>
-                        ) : (
-                          'Manual'
-                        )}
-                      </td>
-                      <td
-                        className={`px-4 py-2 text-right font-medium ${
-                          entry.type === 'expense' ? 'text-red-600' : 'text-emerald-600'
-                        }`}
-                      >
-                        {entry.type === 'expense' ? '-' : '+'}${entry.amount?.toFixed(2)}
-                      </td>
-                      <td className="px-4 py-2 text-right">
-                        <button
-                          onClick={() => handleDelete(entry.id)}
-                          className="text-xs text-gray-400 hover:text-red-600"
-                        >
-                          Delete
-                        </button>
-                      </td>
+              <h3 className="border-b border-gray-200 px-4 py-2 text-sm font-semibold text-gray-800">{month.label}</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[50rem] table-fixed text-sm">
+                  <thead className="bg-gray-50 text-left text-gray-500">
+                    <tr>
+                      <th className="w-28 px-4 py-2">Date</th>
+                      <th className="px-4 py-2">Name</th>
+                      <th className="w-36 px-4 py-2">Category</th>
+                      <th className="w-32 px-4 py-2">Source</th>
+                      <th className="w-36 px-4 py-2 text-right">Amount</th>
+                      <th className="w-20 px-4 py-2"></th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {month.entries.map((entry) => (
+                      <tr key={entry.id} className="border-t border-gray-200">
+                        <td className="px-4 py-2 text-gray-600">
+                          {formatPurchaseDate(entry.date)}
+                        </td>
+                        <td className="break-words px-4 py-2 text-gray-800">{entry.name}</td>
+                        <td className="px-4 py-2 text-gray-600">{entry.category}</td>
+                        <td className="px-4 py-2 text-gray-500">
+                          {entry.source === 'receipt' ? (
+                            <button
+                              onClick={() => handleViewReceipt(entry.receiptId)}
+                              className="text-blue-600 hover:underline"
+                            >
+                              View receipt
+                            </button>
+                          ) : (
+                            'Manual'
+                          )}
+                        </td>
+                        <td
+                          className={`px-4 py-2 text-right font-medium ${
+                            entry.type === 'expense' ? 'text-red-600' : 'text-emerald-600'
+                          }`}
+                        >
+                          {entry.type === 'expense' ? '-' : '+'}${entry.amount?.toFixed(2)}
+                        </td>
+                        <td className="px-4 py-2 text-right">
+                          <button
+                            onClick={() => handleDelete(entry.id)}
+                            className="text-xs text-gray-400 hover:text-red-600"
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <TotalsBar totals={monthTotals.get(month.key)} />
             </section>
           ))}
 
@@ -414,17 +420,11 @@ export default function ExpenseHistoryPage() {
             </nav>
           )}
 
-          <div className="flex flex-col gap-3 rounded-lg bg-zinc-600 px-4 py-1 text-sm text-white shadow-sm sm:flex-row sm:items-center sm:justify-end">
-            <div className="flex items-center justify-between gap-6 sm:justify-start">
-              <span className="font-medium text-slate-50">Total Income</span>
-              <span className="font-medium text-emerald-300">{currencyFormatter.format(totals.income)}</span>
+          {entries.length > 0 && (
+            <div className="overflow-hidden rounded-lg shadow-sm">
+              <TotalsBar label="All months" totals={totals} />
             </div>
-            <div className="hidden h-5 w-px bg-slate-200 sm:block" />
-            <div className="flex items-center justify-between gap-6 sm:justify-start">
-              <span className="font-medium text-slate-50">Total Expense</span>
-              <span className="font-medium text-rose-300">{currencyFormatter.format(totals.expense)}</span>
-            </div>
-          </div>
+          )}
 
       {openReceipt && <ReceiptModal receipt={openReceipt} onClose={() => setOpenReceipt(null)} />}
     </div>
