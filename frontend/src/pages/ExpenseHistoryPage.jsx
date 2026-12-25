@@ -37,16 +37,16 @@ function groupByMonth(entries) {
 
 function TotalsBar({ label, totals }) {
   return (
-    <div className="flex flex-col gap-x-3 gap-y-1 bg-zinc-600 px-4 py-1 text-sm text-white sm:flex-row sm:items-center sm:justify-end">
+    <div className="flex flex-col gap-x-3 gap-y-1 bg-zinc-300 px-4 py-1 text-sm text-zinc-900 sm:flex-row sm:items-center sm:justify-end">
       {label && <span className="font-semibold sm:mr-auto">{label}</span>}
       <div className="flex items-center justify-between gap-6 sm:justify-start">
-        <span className="font-medium text-slate-50">Total Income</span>
-        <span className="font-medium text-emerald-300">{currencyFormatter.format(totals.income)}</span>
+        <span className="font-medium text-zinc-900">Total Income</span>
+        <span className="font-medium text-emerald-600">{currencyFormatter.format(totals.income)}</span>
       </div>
       <div className="hidden h-5 w-px bg-slate-200 sm:block" />
       <div className="flex items-center justify-between gap-6 sm:justify-start">
-        <span className="font-medium text-slate-50">Total Expense</span>
-        <span className="font-medium text-rose-300">{currencyFormatter.format(totals.expense)}</span>
+        <span className="font-medium text-zinc-900">Total Expense</span>
+        <span className="font-medium text-red-600">{currencyFormatter.format(totals.expense)}</span>
       </div>
     </div>
   );
@@ -420,11 +420,6 @@ export default function ExpenseHistoryPage() {
             </nav>
           )}
 
-          {entries.length > 0 && (
-            <div className="overflow-hidden rounded-lg shadow-sm">
-              <TotalsBar label="All months" totals={totals} />
-            </div>
-          )}
 
       {openReceipt && <ReceiptModal receipt={openReceipt} onClose={() => setOpenReceipt(null)} />}
     </div>
