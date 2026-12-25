@@ -5,8 +5,6 @@ initializeApp();
 
 const db = getFirestore();
 
-// NOTE: no getStorage() here on purpose. Per spec section 2.4, this app
-// never persists receipt images — Firebase Storage is not used anywhere
-// in this backend. If a future feature needs it (e.g. re-OCR support),
-// add it back deliberately rather than out of habit.
+// Receipt photos are uploaded to Storage by the browser, under the limits in
+// ../storage.rules, so the backend needs no Storage access.
 module.exports = { db };

@@ -1,32 +1,25 @@
 import { httpsCallable } from 'firebase/functions';
 import {
   collection,
-  addDoc,
   doc,
   getDoc,
   getDocs,
   query,
   where,
   orderBy,
+  setDoc,
   updateDoc,
+  writeBatch,
   serverTimestamp,
   Timestamp,
 } from 'firebase/firestore';
-import { functions, db } from './firebase.js';
+import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
+import { functions, db, storage } from './firebase.js';
 
 const RECEIPTS_COLLECTION = 'receipts';
 
 /**
- * NO-STORAGE DESIGN (spec section 2.4): this app never uploads receipt
- * images to Firebase Storage. Instead, the image is read client-side and
- * converted to a base64 string, which travels directly in the
- * `parseReceipt` Cloud Function's request payload (spec section 6.1).
- * There is no Storage path, no download URL, and no `firebase/storage`
- * import anywhere in this file on purpose.
- */
-
-/**
- * Reads a File object and resolves to its base64-encoded content (without
+ * Reads a File or Blob and resolves to its base64-encoded content (without
  * the "data:image/...;base64," prefix) plus its MIME type, ready to send
  * to the parseReceipt Cloud Function.
  */
@@ -44,18 +37,6 @@ export function fileToBase64(file) {
 }
 
 /**
- * Builds a local, in-memory preview URL for the image so the UI can show
- * it during the review step (spec section 5.1) — this is the ONLY place
- * in the app the photo is ever visible, and only for the current browser
- * session. Caller is responsible for calling URL.revokeObjectURL(url)
- * when the preview is no longer needed (e.g. on save or on navigating
- * away), to release the in-memory reference promptly.
- */
-export function createLocalPreviewUrl(file) {
-  return URL.createObjectURL(file);
-}
-
-/**
  * Calls the `parseReceipt` Cloud Function (spec section 6.1), which runs
  * Google Cloud Vision DOCUMENT_TEXT_DETECTION server-side on the inline
  * base64 image content and applies the heuristic parsing in
@@ -65,9 +46,7 @@ export function createLocalPreviewUrl(file) {
  * why it's a Cloud Function call (httpsCallable) rather than a direct
  * fetch to Google Cloud from the browser. See spec section 7 (Security Notes).
  *
- * The image is sent once, used once, and discarded server-side — see the
- * comment block in firebase/functions/src/parseReceipt.js for exactly
- * where/how it's released.
+ * This call only reads the image. It is stored later, by saveReceipt().
  */
 export async function parseReceiptImage(file) {
   const { imageBase64, mimeType } = await fileToBase64(file);
@@ -76,15 +55,23 @@ export async function parseReceiptImage(file) {
   return result.data; // { merchant, purchaseDate, items, tax, tip, total, rawOcrText }
 }
 
+/** Reserves an id, so the photo and the Firestore document can share it. */
+export function newReceiptId() {
+  return doc(collection(db, RECEIPTS_COLLECTION)).id;
+}
+
 /**
- * Persists a confirmed/edited receipt to Firestore (spec section 4.3).
- * Called after the user reviews/corrects the OCR output in the UI.
- * Note there is no `imageUrl` field — nothing image-related is saved here
- * or anywhere else in this app (spec section 2.4).
+ * Uploads the compressed photo to Storage, then saves the reviewed receipt
+ * to Firestore with the photo's path. Retrying with the same receiptId
+ * overwrites the earlier attempt instead of creating a duplicate.
  */
-export async function saveReceipt(userId, receiptData) {
-  const docRef = await addDoc(collection(db, RECEIPTS_COLLECTION), {
+export async function saveReceipt(userId, receiptId, receiptData, imageBlob) {
+  const imagePath = `receipts/${userId}/${receiptId}.jpg`;
+  await uploadBytes(ref(storage, imagePath), imageBlob, { contentType: 'image/jpeg' });
+
+  const receipt = {
     userId,
+    imagePath,
     merchant: receiptData.merchant,
     purchaseDate: Timestamp.fromDate(new Date(receiptData.purchaseDate)),
     rawOcrText: receiptData.rawOcrText ?? '',
@@ -94,8 +81,36 @@ export async function saveReceipt(userId, receiptData) {
     total: receiptData.total,
     createdAt: serverTimestamp(),
     status: 'confirmed',
-  });
-  return docRef.id;
+  };
+  await setDoc(doc(db, RECEIPTS_COLLECTION, receiptId), receipt);
+  return { ...receipt, id: receiptId };
+}
+
+export function fetchReceiptImageUrl(imagePath) {
+  return getDownloadURL(ref(storage, imagePath));
+}
+
+/**
+ * Permanently deletes a receipt, its photo and the expense created from it.
+ * The photo goes first: if a later step fails, the receipt is still listed
+ * and deleting it again finishes the job.
+ */
+export async function deleteReceipt(userId, receipt) {
+  if (receipt.imagePath) {
+    try {
+      await deleteObject(ref(storage, receipt.imagePath));
+    } catch (err) {
+      if (err.code !== 'storage/object-not-found') throw err;
+    }
+  }
+
+  const entries = await getDocs(
+    query(collection(db, 'entries'), where('userId', '==', userId), where('receiptId', '==', receipt.id))
+  );
+  const batch = writeBatch(db);
+  entries.forEach((entry) => batch.delete(entry.ref));
+  batch.delete(doc(db, RECEIPTS_COLLECTION, receipt.id));
+  await batch.commit();
 }
 
 export async function updateReceipt(receiptId, updates) {
@@ -104,7 +119,7 @@ export async function updateReceipt(receiptId, updates) {
 
 /**
  * Fetches a single receipt's full structured data (merchant, items, tax,
- * tip, total) — used to render the Receipt Card (spec 5.3.1) for a given
+ * tip, total) — used to show the receipt for a given
  * receipt-derived entry, since `entries` only stores a `receiptId`
  * reference, not the full item breakdown.
  */
@@ -116,7 +131,7 @@ export async function fetchReceipt(receiptId) {
 
 /**
  * Fetches all receipts owned by a user, most recent first — used by the
- * Receipt Gallery view (spec 5.3.2) to render a grid of Receipt Cards.
+ * Receipt Gallery.
  */
 export async function fetchReceiptsForUser(userId) {
   const q = query(collection(db, RECEIPTS_COLLECTION), where('userId', '==', userId), orderBy('createdAt', 'desc'));

@@ -4,14 +4,12 @@ import { createEntry, fetchEntries, deleteEntry } from '../services/entriesServi
 import { fetchReceipt } from '../services/receiptService.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { ALL_CATEGORIES, EXPENSE_CATEGORIES, INCOME_CATEGORIES } from '../utils/categories.js';
-import ReceiptCard from '../components/receipt/ReceiptCard.jsx';
+import ReceiptModal from '../components/receipt/ReceiptModal.jsx';
 
 /**
  * Spec section 5.3 — sortable/filterable table, search, pagination,
- * color-coded amounts, edit/delete actions. "View receipt" now opens the
- * Receipt Card (spec 5.3.1) instead of an image link, since no receipt
- * photo is ever stored (spec 2.4). A view-mode toggle additionally
- * exposes the Receipt Gallery (spec 5.3.2) as a dedicated browsing view.
+ * color-coded amounts, edit/delete actions. "View receipt" opens the stored
+ * photo alongside its parsed details.
  *
  * NOTE: edit-in-place is still a stubbed TODO — wire up to updateEntry()
  * from entriesService and a modal/drawer component as a follow-up; the
@@ -296,7 +294,7 @@ export default function ExpenseHistoryPage() {
                     </td>
                     <td
                       className={`px-4 py-2 text-right font-medium ${
-                        entry.type === 'expense' ? 'text-mauve-500' : 'text-mist-600'
+                        entry.type === 'expense' ? 'text-red-600' : 'text-emerald-600'
                       }`}
                     >
                       {entry.type === 'expense' ? '-' : '+'}${entry.amount?.toFixed(2)}
@@ -326,22 +324,7 @@ export default function ExpenseHistoryPage() {
             </div>
           </div>
 
-      {openReceipt && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-          onClick={() => setOpenReceipt(null)}
-        >
-          <div onClick={(e) => e.stopPropagation()}>
-            <ReceiptCard receipt={openReceipt} />
-            <button
-              onClick={() => setOpenReceipt(null)}
-              className="mt-3 w-full rounded-md bg-white px-3 py-1.5 text-sm text-gray-600 shadow"
-            >
-              Close
-            </button>
-          </div>
-        </div>
-      )}
+      {openReceipt && <ReceiptModal receipt={openReceipt} onClose={() => setOpenReceipt(null)} />}
     </div>
   );
 }

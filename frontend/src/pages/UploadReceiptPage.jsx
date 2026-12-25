@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { createLocalPreviewUrl, parseReceiptImage, saveReceipt } from '../services/receiptService.js';
+import { newReceiptId, parseReceiptImage, saveReceipt } from '../services/receiptService.js';
 import { createEntry } from '../services/entriesService.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { EXPENSE_CATEGORIES } from '../utils/categories.js';
+import { compressImage } from '../utils/compressImage.js';
+import ReceiptDetail from '../components/receipt/ReceiptDetail.jsx';
 import ReceiptItemsTable from '../components/receipt/ReceiptItemsTable.jsx';
 import ReconciliationCheck from '../components/receipt/ReconciliationCheck.jsx';
 import SplitCreationPanel from '../components/split/SplitCreationPanel.jsx';
@@ -19,7 +21,11 @@ export default function UploadReceiptPage() {
   const { user } = useAuth();
   const [step, setStep] = useState(STEPS.UPLOAD);
   const [error, setError] = useState('');
+  const [saveError, setSaveError] = useState('');
 
+  // Compressed photo plus the id it will be saved under.
+  const [upload, setUpload] = useState(null);
+  const [saving, setSaving] = useState(false);
   const [previewUrl, setPreviewUrl] = useState(null);
   const previewUrlRef = useRef(null);
 
@@ -32,7 +38,7 @@ export default function UploadReceiptPage() {
   const [rawOcrText, setRawOcrText] = useState('');
   const [category, setCategory] = useState(EXPENSE_CATEGORIES[0]);
 
-  const [savedReceiptId, setSavedReceiptId] = useState(null);
+  const [savedReceipt, setSavedReceipt] = useState(null);
 
   // Belt-and-suspenders cleanup: revoke the preview URL on unmount too,
   // in case the user navigates away mid-review without clicking Save/Reset.
@@ -64,12 +70,19 @@ export default function UploadReceiptPage() {
     setError('');
     setStep(STEPS.PROCESSING);
 
-    // Local-only preview for the review step (see component doc comment
-    // above) — this never touches the network.
-    setPreview(createLocalPreviewUrl(file));
+    let image;
+    try {
+      image = await compressImage(file);
+    } catch (err) {
+      setError(err.message);
+      setStep(STEPS.UPLOAD);
+      return;
+    }
+    setUpload({ image, receiptId: newReceiptId() });
+    setPreview(URL.createObjectURL(image));
 
     try {
-      const parsed = await parseReceiptImage(file);
+      const parsed = await parseReceiptImage(image);
       setMerchant(parsed.merchant ?? '');
       setPurchaseDate(parsed.purchaseDate ?? new Date().toISOString().slice(0, 10));
       setItems(parsed.items ?? []);
@@ -80,42 +93,44 @@ export default function UploadReceiptPage() {
       setStep(STEPS.REVIEW);
     } catch (err) {
       if (err.code === 'functions/resource-exhausted') {
-        setError('You have reached today\'s receipt upload limit. You can upload 2 receipts per day.');
+        setError('You have reached today\'s receipt upload limit. You can scan 2 receipts per day, but you can still enter this one manually.');
       } else {
-        setError(`Couldn't process that receipt: ${err.message}. You can still enter it manually below.`);
+        setError(`Couldn't process that receipt: ${err.message}. You can still enter it manually.`);
       }
-      setItems([]);
+      setPurchaseDate(new Date().toISOString().slice(0, 10));
       setStep(STEPS.REVIEW);
     }
   }
 
   async function handleSaveReceipt() {
-    const receiptId = await saveReceipt(user.uid, {
-      merchant,
-      purchaseDate,
-      items,
-      tax,
-      tip,
-      total,
-      rawOcrText,
-    });
-    setSavedReceiptId(receiptId);
+    setSaving(true);
+    setSaveError('');
+    try {
+      const receipt = await saveReceipt(
+        user.uid,
+        upload.receiptId,
+        { merchant, purchaseDate, items, tax, tip, total, rawOcrText },
+        upload.image
+      );
 
-    await createEntry(user.uid, {
-      type: 'expense',
-      amount: total,
-      category,
-      name: merchant || 'Receipt',
-      date: purchaseDate,
-      source: 'receipt',
-      receiptId,
-    });
+      await createEntry(user.uid, {
+        type: 'expense',
+        amount: total,
+        category,
+        name: merchant || 'Receipt',
+        date: purchaseDate,
+        source: 'receipt',
+        receiptId: receipt.id,
+      });
 
-    // The receipt is now saved as text/structured data only. Release the
-    // local image preview immediately — by design, nothing visual
-    // persists past this point (spec section 2.4).
-    releasePreview();
-    setStep(STEPS.SAVED);
+      setSavedReceipt(receipt);
+      releasePreview();
+      setStep(STEPS.SAVED);
+    } catch (err) {
+      setSaveError(`Couldn't save the receipt: ${err.message}`);
+    } finally {
+      setSaving(false);
+    }
   }
 
   function handleReset() {
@@ -128,8 +143,10 @@ export default function UploadReceiptPage() {
     setTip(0);
     setTotal(0);
     setRawOcrText('');
-    setSavedReceiptId(null);
+    setUpload(null);
+    setSavedReceipt(null);
     setError('');
+    setSaveError('');
   }
 
   return (
@@ -144,9 +161,10 @@ export default function UploadReceiptPage() {
             onChange={handleFileSelected}
             className="mx-auto text-sm text-gray-600"
           />
-          <p className="mt-2 text-xs text-gray-400">JPG or PNG. HEIC will be converted automatically.</p>
+          <p className="mt-2 text-xs text-gray-400">JPG or PNG. HEIC works in Safari.</p>
+          {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
           <p className="mt-1 text-xs text-gray-400">
-            Your receipt photo is never stored — only the scanned text and amounts are saved.
+            A compressed copy of the photo is saved privately to your account.
           </p>
         </div>
       )}
@@ -161,18 +179,11 @@ export default function UploadReceiptPage() {
         <div className="grid gap-6 md:grid-cols-2">
           <div className="space-y-4">
             {previewUrl && (
-              <>
-                <img
-                  src={previewUrl}
-                  alt="Uploaded receipt (preview only, not saved)"
-                  className="max-h-80 w-full rounded-lg border object-contain"
-                />
-                <p className="text-xs text-gray-400">
-                  This photo is shown only so you can double-check the parsed details. It won't be saved —
-                  double check everything below before continuing, since you won't be able to come back to the
-                  original photo afterward.
-                </p>
-              </>
+              <img
+                src={previewUrl}
+                alt="Uploaded receipt"
+                className="max-h-[70vh] w-full rounded-lg border object-contain"
+              />
             )}
             {error && <p className="text-sm text-amber-600">{error}</p>}
           </div>
@@ -253,10 +264,12 @@ export default function UploadReceiptPage() {
 
             <button
               onClick={handleSaveReceipt}
-              className="w-full rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
+              disabled={saving}
+              className="w-full rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
             >
-              Save as Expense
+              {saving ? 'Saving...' : 'Save as Expense'}
             </button>
+            {saveError && <p className="text-sm text-red-600">{saveError}</p>}
           </div>
         </div>
       )}
@@ -267,7 +280,9 @@ export default function UploadReceiptPage() {
             Receipt saved to your Expense History.
           </div>
 
-          <SplitCreationPanel receiptId={savedReceiptId} />
+          <ReceiptDetail receipt={savedReceipt} />
+
+          <SplitCreationPanel receiptId={savedReceipt.id} />
 
           <button onClick={handleReset} className="text-sm text-blue-600 hover:underline">
             Upload another receipt

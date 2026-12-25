@@ -4,6 +4,7 @@ const { FieldValue } = require('firebase-admin/firestore');
 const vision = require('@google-cloud/vision');
 const { db } = require('./admin');
 const { parseReceiptText } = require('./receiptParser');
+const { textByRow } = require('./ocrRows');
 
 /**
  * Vision API client. Authenticates automatically via the Cloud Function's
@@ -60,14 +61,9 @@ async function reserveReceiptUpload(uid) {
 /**
  * parseReceipt — spec section 6.1.
  *
- * NO-STORAGE DESIGN (spec section 2.4): this app never writes receipt
- * images to Firebase Storage or any other persistent location. The image
- * is sent here as inline base64 content, decoded into an in-memory buffer
- * for the single Vision API call below, and then discarded — there is no
- * `bucket.upload(...)`, no `gs://` URI, no file path anywhere in this
- * function. Once this function returns, the only thing that persists is
- * whatever the frontend later saves to Firestore (text + structured data
- * via receiptService.js -> saveReceipt()), never the image itself.
+ * Reads the image and returns its text and parsed fields. It does not store
+ * the image: the browser uploads that to Firebase Storage when the user saves
+ * the reviewed receipt (frontend receiptService.js -> saveReceipt()).
  *
  * Input:  { imageBase64: string, mimeType: string }
  * Output: { merchant, purchaseDate, items, tax, tip, total, rawOcrText }
@@ -96,7 +92,7 @@ exports.parseReceipt = onCall({ region: 'us-central1' }, async (request) => {
 
   // SECURITY/PRIVACY NOTE (spec section 7): never log `request.data` or
   // `imageBase64` directly — that would write image bytes into Cloud
-  // Functions logs, defeating the entire point of not storing the image.
+  // Functions logs, where the Storage rules don't protect them.
   // Only log small scalar metadata.
   logger.info('parseReceipt invoked', {
     uid: request.auth.uid,
@@ -121,16 +117,11 @@ exports.parseReceipt = onCall({ region: 'us-central1' }, async (request) => {
   } catch (err) {
     throw new HttpsError('internal', `Vision API call failed: ${err.message}`);
   }
-  // `result` (and the decoded image buffer Vision's client library builds
-  // internally from `imageBase64`) goes out of scope here and is garbage
-  // collected once this function returns — nothing about the image is
-  // written anywhere. `imageBase64` itself is never referenced again below.
-
-  const rawOcrText = result.fullTextAnnotation?.text ?? '';
+  const rawOcrText = textByRow(result.fullTextAnnotation);
 
   if (!rawOcrText) {
     throw new HttpsError('not-found', 'No text could be read from this image. Try a clearer photo.');
   }
 
-  return parseReceiptText(rawOcrText);
+  return parseReceiptText(rawOcrText, result.fullTextAnnotation?.text);
 });

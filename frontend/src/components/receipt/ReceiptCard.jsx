@@ -1,10 +1,9 @@
 /**
  * Receipt Card — spec section 5.3.1.
  *
- * Replaces the "view receipt image" thumbnail from the storage-backed
- * version of this app. Since no receipt photo is ever saved (spec
- * section 2.4), this component reconstructs the *look* of a paper
- * receipt entirely from structured text data (receipts/{receiptId}).
+ * A paper-receipt look built from structured text data. The Split Claim Page
+ * uses it, because people opening a split link can't read the owner's stored
+ * photo. Signed-in views show the photo instead (ReceiptDetail).
  *
  * Design notes (so this doesn't get "fixed" back into a generic card):
  *  - Monospace type for the itemized body — real receipt printers are
@@ -17,14 +16,8 @@
  *    flourish. Don't add more decoration around it — let this be the
  *    one bold element and keep everything else quiet, per design
  *    principles in the frontend-design skill.
- *
- * Used in THREE places per spec 5.3.1 — keep this component generic
- * enough to serve all three without special-casing:
- *   1. Expense History detail/expand view for a receipt-derived entry
- *   2. Receipt Gallery grid (spec 5.3.2)
- *   3. Split Claim Page (5.2) / Upload Receipt's split sub-section (5.1)
  */
-export default function ReceiptCard({ receipt, compact = false }) {
+export default function ReceiptCard({ receipt }) {
   const { merchant, purchaseDate, items = [], tax = 0, tip = 0, total = 0 } = receipt;
 
   const dateLabel = purchaseDate
@@ -94,12 +87,6 @@ export default function ReceiptCard({ receipt, compact = false }) {
           <span>TOTAL</span>
           <span style={{ color: '#B5443C' }}>${total.toFixed(2)}</span>
         </div>
-
-        {!compact && (
-          <p className="mt-4 text-center text-[10px] uppercase tracking-widest" style={{ color: '#8A8680' }}>
-            * Scanned receipt, no photo stored *
-          </p>
-        )}
       </div>
 
       {/* Torn-paper bottom edge — the signature element */}

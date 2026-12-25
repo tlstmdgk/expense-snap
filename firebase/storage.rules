@@ -1,0 +1,19 @@
+rules_version = '2';
+
+// Receipt photos live at receipts/{userId}/{receiptId}.jpg. Only the owner
+// can read or write them. The app compresses photos to JPEG before upload,
+// so anything large or of another type is rejected.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /receipts/{userId}/{fileName} {
+      function isOwner() {
+        return request.auth != null && request.auth.uid == userId;
+      }
+
+      allow read, delete: if isOwner();
+      allow create, update: if isOwner()
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType == 'image/jpeg';
+    }
+  }
+}

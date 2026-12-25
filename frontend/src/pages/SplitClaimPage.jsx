@@ -90,7 +90,7 @@ export default function SplitClaimPage() {
             Expense History detail view and Receipt Gallery, so the claim
             page's visual language matches the rest of the app even
             though no photo exists anywhere in this flow. */}
-        <ReceiptCard receipt={receipt} compact />
+        <ReceiptCard receipt={receipt} />
 
         {split.status !== 'open' ? (
           <CenteredMessage>This link is no longer active.</CenteredMessage>

@@ -8,6 +8,14 @@ This is a build specification for an online expense tracker with receipt OCR and
 
 ---
 
+> **Update, December 2026: receipt photos are now stored.** This replaces the "no persisted images" design in §2.2, §2.4, §4, §5, §6.1 and §7 wherever they conflict.
+> - The browser compresses each photo to JPEG (longest side 2400px). The same file goes to OCR and, on save, to Firebase Storage at `receipts/{userId}/{receiptId}.jpg`.
+> - `receipts/{receiptId}` has an `imagePath` field. Receipts saved before this change have none and show "No photo saved".
+> - `firebase/storage.rules` lets only the owner read or write their photos.
+> - The Receipt Gallery and "View receipt" show the photo next to the parsed details. The text Receipt Card is used only on the Split Claim Page.
+
+---
+
 ## 1. Project Overview
 
 A web app that lets a user:
@@ -53,21 +61,9 @@ You've already used Supabase, so this spec defaults to **Firebase** to give you 
 - Cloud Functions give you a clean place to call Google Cloud Vision API using the *same* Google Cloud project/credentials — Firebase and Google Cloud are the same underlying platform, so OCR integration is native, not a bolt-on.
 - No server to provision/manage — keeps this "demo, not infra."
 
-#### 2.2.1 Alternative: Supabase
-If you decide to use Supabase instead (e.g. to keep one less ecosystem in your toolbox), the mapping is:
-
-| Firebase | Supabase equivalent |
-|---|---|
-| Firebase Auth | Supabase Auth |
-| Firestore | Supabase Postgres (use Row Level Security policies) |
-| Cloud Functions | Supabase Edge Functions (Deno) |
-
-The data model in §4 is written with field names that work for either a document store or relational tables — collections map to tables, documents map to rows.
-
 ### 2.3 OCR: Google Cloud Vision API
 - Use the **Document Text Detection** (`DOCUMENT_TEXT_DETECTION`) feature of Google Cloud Vision API, not plain `TEXT_DETECTION` — it's tuned for dense structured documents like receipts and gives better line/paragraph grouping.
 - Call Vision API from a Cloud Function (server-side), never directly from the client, so the API key/service account credentials are never exposed in frontend code.
-- **Image transport (no-storage design):** Since the image is never written to Storage (see §2.4), it cannot be referenced by a `gs://` URI the way a stored file would be. Instead, the client sends the image as a base64-encoded string directly in the Cloud Function's request payload. Vision API's `documentTextDetection` accepts inline image content (`{ image: { content: base64String } }`) just as readily as a GCS URI — this is a fully supported, equally first-class input mode, not a workaround.
   - **Practical limit:** Firebase Callable Functions cap request payloads around 10MB. A base64-encoded phone photo is usually well under that (compress/resize client-side before upload if you want headroom — e.g. via `canvas` downscaling — though this is an optional polish step, not required for the demo to function).
 - Vision API returns raw text + bounding boxes. You will need a **parsing layer** (regex + heuristics, see §6) to turn raw OCR text into structured `{merchant, date, items[], tax, tip, total}` — Vision API does not do this for you.
 - Google Cloud free tier: first 1,000 units/month free, which is more than sufficient for a demo.

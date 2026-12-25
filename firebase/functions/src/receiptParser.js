@@ -12,6 +12,8 @@ const { nanoid } = require('nanoid');
  */
 
 const PRICE_REGEX = /\$?\s?(\d+\.\d{2})\s*$/;
+// Discount amounts, printed as "5.14", "($5.14)", "-$5.14", "$-5.14" or "5.14-"
+const DISCOUNT_AMOUNT_REGEX = /[-($\s]*(\d+\.\d{2})[-)\s]*$/;
 const QUANTITY_PREFIX_REGEX = /^(\d+)\s*(?:x|@)\s*/i;
 const DATE_REGEXES = [
   /\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b/, // MM/DD/YYYY or DD-MM-YY etc.
@@ -45,9 +47,47 @@ function matchesLabel(line, keywords) {
   return keywords.some((kw) => lower.includes(kw));
 }
 
+function isTotalLine(line) {
+  // "Subtotal" and "Total discount" also contain "total", so exclude them explicitly.
+  return matchesLabel(line, ['total', 'amount due', 'balance due']) && !matchesLabel(line, ['subtotal', 'discount']);
+}
+
+const TIP_GUIDE_REGEX = /\b(?:tip|gratuity)\s+(?:guide|suggestions?|calculator)\b|\bsuggested\s+(?:tips?|gratuity)\b/i;
+
+/**
+ * Drops the suggested tips many restaurants print, such as "TIP GUIDE:
+ * 18% GRATUITY = $17.57", because nobody has paid them. They follow a heading
+ * or the total. A gratuity already on the bill is printed before the total,
+ * so "18% Gratuity 17.57" there is kept.
+ */
+function removeSuggestedTips(lines) {
+  let suggestionsMayFollow = false;
+
+  return lines.filter((line) => {
+    if (TIP_GUIDE_REGEX.test(line)) {
+      suggestionsMayFollow = true;
+      return false;
+    }
+    if (suggestionsMayFollow && /\d\s*%/.test(line) && !matchesLabel(line, ['tax'])) return false;
+    if (isTotalLine(line)) suggestionsMayFollow = true;
+    return true;
+  });
+}
+
 function extractTrailingPrice(line) {
   const match = line.match(PRICE_REGEX);
   return match ? parseFloat(match[1]) : null;
+}
+
+/** Reads a discount or coupon line as an item with a negative price. */
+function extractDiscount(line) {
+  if (!matchesLabel(line, ['discount', 'coupon'])) return null;
+
+  const match = line.match(DISCOUNT_AMOUNT_REGEX);
+  if (!match) return null;
+
+  const label = line.slice(0, match.index).trim();
+  return { itemId: nanoid(8), label: label || 'Discount', price: -parseFloat(match[1]), quantity: 1 };
 }
 
 function extractSummaryFields(lines) {
@@ -63,12 +103,8 @@ function extractSummaryFields(lines) {
       tax = price;
     } else if (matchesLabel(line, ['tip', 'gratuity'])) {
       tip = price;
-    } else if (matchesLabel(line, ['total', 'amount due', 'balance due'])) {
-      // "Subtotal" lines also contain "total" — explicitly exclude them
-      // so we don't overwrite the real total with the subtotal.
-      if (!matchesLabel(line, ['subtotal'])) {
-        total = price;
-      }
+    } else if (isTotalLine(line)) {
+      total = price;
     }
   }
 
@@ -77,16 +113,26 @@ function extractSummaryFields(lines) {
 
 const SUMMARY_LINE_KEYWORDS = ['tax', 'tip', 'gratuity', 'total', 'subtotal', 'amount due', 'balance due', 'change', 'cash', 'card'];
 
-function extractLineItems(lines) {
+function extractLineItems(lines, total) {
   const items = [];
 
-  for (const line of lines) {
+  // What follows the total is payment details, such as "PAID $200.00".
+  const totalIndex = lines.findIndex((line) => isTotalLine(line) && extractTrailingPrice(line) === total);
+  const itemLines = totalIndex === -1 ? lines : lines.slice(0, totalIndex);
+
+  for (const line of itemLines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
 
     // Skip lines that are clearly summary rows (tax/tip/total/etc.) rather
     // than purchased items, so they don't get double-counted as items.
     if (matchesLabel(trimmed, SUMMARY_LINE_KEYWORDS)) continue;
+
+    const discount = extractDiscount(trimmed);
+    if (discount) {
+      items.push(discount);
+      continue;
+    }
 
     const price = extractTrailingPrice(trimmed);
     if (price === null) continue; // no trailing price -> not an item line
@@ -100,7 +146,8 @@ function extractLineItems(lines) {
       label = label.replace(QUANTITY_PREFIX_REGEX, '').trim();
     }
 
-    if (!label) continue;
+    // Skip stray punctuation, such as "= $17.57" split off from its label.
+    if (!/[\p{L}\p{N}]/u.test(label)) continue;
 
     items.push({
       itemId: nanoid(8),
@@ -114,17 +161,19 @@ function extractLineItems(lines) {
 }
 
 /**
- * @param {string} rawOcrText - full text blob returned by Vision API's
- *   DOCUMENT_TEXT_DETECTION (fullTextAnnotation.text).
+ * @param {string} rawOcrText - receipt text, one printed row per line (see
+ *   ocrRows.js).
+ * @param {string} [originalText] - Vision's own text. Rows of a curled receipt
+ *   can mix and break up the date, which stays whole here.
  * @returns {{merchant: string, purchaseDate: string, items: Array, tax: number, tip: number, total: number, rawOcrText: string}}
  */
-function parseReceiptText(rawOcrText) {
-  const lines = rawOcrText.split('\n').map((l) => l.trim()).filter(Boolean);
+function parseReceiptText(rawOcrText, originalText = '') {
+  const lines = removeSuggestedTips(rawOcrText.split('\n').map((l) => l.trim()).filter(Boolean));
 
   const merchant = extractMerchant(lines);
-  const purchaseDate = extractDate(lines);
-  const items = extractLineItems(lines);
+  const purchaseDate = extractDate([...lines, ...originalText.split('\n')]);
   const { tax, tip, total } = extractSummaryFields(lines);
+  const items = extractLineItems(lines, total);
 
   // If no explicit "total" line was found, fall back to sum(items) + tax + tip
   // so the review UI always has a starting number to reconcile against.
