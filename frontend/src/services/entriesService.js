@@ -7,8 +7,6 @@ import {
   query,
   where,
   orderBy,
-  limit,
-  startAfter,
   getDocs,
   serverTimestamp,
   Timestamp,
@@ -22,8 +20,9 @@ const ENTRIES_COLLECTION = 'entries';
  * type: "expense" | "income"; source: "manual" | "receipt".
  */
 
+/** Saves an entry and returns it with its new id, so callers can show it without a refetch. */
 export async function createEntry(userId, entry) {
-  return addDoc(collection(db, ENTRIES_COLLECTION), {
+  const data = {
     userId,
     type: entry.type, // "expense" | "income"
     amount: entry.amount,
@@ -36,7 +35,9 @@ export async function createEntry(userId, entry) {
     source: entry.source ?? 'manual',
     receiptId: entry.receiptId ?? null,
     // The receipt photo's path is on the receipts/{receiptId} document.
-  });
+  };
+  const ref = await addDoc(collection(db, ENTRIES_COLLECTION), data);
+  return { ...data, id: ref.id };
 }
 
 export async function updateEntry(entryId, updates) {
@@ -48,28 +49,14 @@ export async function deleteEntry(entryId) {
 }
 
 /**
- * Fetches a page of entries for the Expense History view (spec 5.3).
- * Filters: type, category, date range. Pagination via Firestore cursor.
+ * Fetches all of a user's entries, newest first, for the tracker. The page
+ * filters, searches, totals and pages them in the browser, so its totals and
+ * search always cover every entry. Each call reads every entry once.
  */
-export async function fetchEntries(userId, { type, category, startDate, endDate, pageSize = 25, cursor } = {}) {
-  const constraints = [where('userId', '==', userId)];
-
-  if (type) constraints.push(where('type', '==', type));
-  if (category) constraints.push(where('category', '==', category));
-  if (startDate) constraints.push(where('date', '>=', Timestamp.fromDate(new Date(startDate))));
-  if (endDate) constraints.push(where('date', '<=', Timestamp.fromDate(new Date(endDate))));
-
-  constraints.push(orderBy('date', 'desc'));
-  constraints.push(limit(pageSize));
-  if (cursor) constraints.push(startAfter(cursor));
-
-  const q = query(collection(db, ENTRIES_COLLECTION), ...constraints);
+export async function fetchEntries(userId) {
+  const q = query(collection(db, ENTRIES_COLLECTION), where('userId', '==', userId), orderBy('date', 'desc'));
   const snapshot = await getDocs(q);
-
-  return {
-    entries: snapshot.docs.map((d) => ({ id: d.id, ...d.data() })),
-    lastDoc: snapshot.docs[snapshot.docs.length - 1] ?? null,
-  };
+  return snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 
 /**

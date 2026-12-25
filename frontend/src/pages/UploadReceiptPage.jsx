@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { newReceiptId, parseReceiptImage, saveReceipt } from '../services/receiptService.js';
 import { createEntry } from '../services/entriesService.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { EXPENSE_CATEGORIES } from '../utils/categories.js';
 import { compressImage } from '../utils/compressImage.js';
+import { toDateInputValue } from '../utils/formatPurchaseDate.js';
+import { MAX_AMOUNT, MAX_NAME_LENGTH, MAX_OCR_TEXT_LENGTH } from '../utils/limits.js';
 import ReceiptDetail from '../components/receipt/ReceiptDetail.jsx';
 import ReceiptItemsTable from '../components/receipt/ReceiptItemsTable.jsx';
 import ReconciliationCheck from '../components/receipt/ReconciliationCheck.jsx';
@@ -19,6 +22,7 @@ const STEPS = {
 
 export default function UploadReceiptPage() {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   const [step, setStep] = useState(STEPS.UPLOAD);
   const [error, setError] = useState('');
   const [saveError, setSaveError] = useState('');
@@ -83,13 +87,13 @@ export default function UploadReceiptPage() {
 
     try {
       const parsed = await parseReceiptImage(image);
-      setMerchant(parsed.merchant ?? '');
-      setPurchaseDate(parsed.purchaseDate ?? new Date().toISOString().slice(0, 10));
+      setMerchant((parsed.merchant ?? '').slice(0, MAX_NAME_LENGTH));
+      setPurchaseDate(parsed.purchaseDate ?? toDateInputValue());
       setItems(parsed.items ?? []);
       setTax(parsed.tax ?? 0);
       setTip(parsed.tip ?? 0);
       setTotal(parsed.total ?? 0);
-      setRawOcrText(parsed.rawOcrText ?? '');
+      setRawOcrText((parsed.rawOcrText ?? '').slice(0, MAX_OCR_TEXT_LENGTH));
       setStep(STEPS.REVIEW);
     } catch (err) {
       if (err.code === 'functions/resource-exhausted') {
@@ -97,12 +101,20 @@ export default function UploadReceiptPage() {
       } else {
         setError(`Couldn't process that receipt: ${err.message}. You can still enter it manually.`);
       }
-      setPurchaseDate(new Date().toISOString().slice(0, 10));
+      setPurchaseDate(toDateInputValue());
       setStep(STEPS.REVIEW);
     }
   }
 
   async function handleSaveReceipt() {
+    if (!purchaseDate) {
+      setSaveError('Enter the date on the receipt.');
+      return;
+    }
+    if (total < 0 || total > MAX_AMOUNT) {
+      setSaveError('The total must be between 0 and 1 billion.');
+      return;
+    }
     setSaving(true);
     setSaveError('');
     try {
@@ -122,6 +134,7 @@ export default function UploadReceiptPage() {
         source: 'receipt',
         receiptId: receipt.id,
       });
+      queryClient.invalidateQueries({ queryKey: ['entries'] });
 
       setSavedReceipt(receipt);
       releasePreview();
@@ -194,6 +207,7 @@ export default function UploadReceiptPage() {
                 <label className="block text-xs font-medium text-gray-500">Merchant</label>
                 <input
                   type="text"
+                  maxLength={MAX_NAME_LENGTH}
                   value={merchant}
                   onChange={(e) => setMerchant(e.target.value)}
                   className="mt-1 w-full rounded-md border border-gray-300 px-2 py-1 text-sm"

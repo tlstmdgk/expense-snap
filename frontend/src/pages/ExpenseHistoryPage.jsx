@@ -1,13 +1,42 @@
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createEntry, fetchEntries, deleteEntry } from '../services/entriesService.js';
 import { fetchReceipt } from '../services/receiptService.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { ALL_CATEGORIES, EXPENSE_CATEGORIES, INCOME_CATEGORIES } from '../utils/categories.js';
+import { formatMonth, formatPurchaseDate, toDateInputValue } from '../utils/formatPurchaseDate.js';
+import { MAX_AMOUNT, MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH } from '../utils/limits.js';
 import ReceiptModal from '../components/receipt/ReceiptModal.jsx';
 
+const PAGE_SIZE = 25;
+
+const currencyFormatter = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+});
+
+function sumByType(entries) {
+  const totals = { expense: 0, income: 0 };
+  for (const entry of entries) {
+    if (entry.type in totals) totals[entry.type] += entry.amount ?? 0;
+  }
+  return totals;
+}
+
+/** Groups entries by calendar month, keeping their order. */
+function groupByMonth(entries) {
+  const months = new Map();
+  for (const entry of entries) {
+    const date = entry.date.toDate();
+    const key = date.toISOString().slice(0, 7); // UTC, like the dates shown
+    if (!months.has(key)) months.set(key, { key, label: formatMonth(date), entries: [] });
+    months.get(key).entries.push(entry);
+  }
+  return [...months.values()];
+}
+
 /**
- * Spec section 5.3 — sortable/filterable table, search, pagination,
+ * Spec section 5.3 — filterable history in month blocks, search, pagination,
  * color-coded amounts, edit/delete actions. "View receipt" opens the stored
  * photo alongside its parsed details.
  *
@@ -17,65 +46,78 @@ import ReceiptModal from '../components/receipt/ReceiptModal.jsx';
  */
 export default function ExpenseHistoryPage() {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   const [typeFilter, setTypeFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
   const [openReceipt, setOpenReceipt] = useState(null); // receipt doc currently shown in the modal
   const [entryType, setEntryType] = useState('expense');
   const [amount, setAmount] = useState('');
   const [name, setName] = useState('');
   const [category, setCategory] = useState(EXPENSE_CATEGORIES[0]);
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => toDateInputValue());
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [saved, setSaved] = useState(false);
 
-  const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['entries', user.uid, typeFilter, categoryFilter],
-    queryFn: () =>
-      fetchEntries(user.uid, {
-        type: typeFilter || undefined,
-        category: categoryFilter || undefined,
-      }),
-    enabled: Boolean(user?.uid),
+  const entriesKey = ['entries', user.uid];
+  const { data: allEntries, isLoading, isError, error } = useQuery({
+    queryKey: entriesKey,
+    queryFn: () => fetchEntries(user.uid),
+    // Loading reads every entry, so reuse the result between visits. Changes
+    // made in this tab update it directly or invalidate it.
+    staleTime: 5 * 60 * 1000,
   });
 
-  const entries = (data?.entries ?? []).filter((entry) =>
-    search ? entry.name.toLowerCase().includes(search.toLowerCase()) : true
+  const entries = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return (allEntries ?? []).filter(
+      (entry) =>
+        (!typeFilter || entry.type === typeFilter) &&
+        (!categoryFilter || entry.category === categoryFilter) &&
+        (!term || (entry.name ?? '').toLowerCase().includes(term))
+    );
+  }, [allEntries, typeFilter, categoryFilter, search]);
+
+  const totals = useMemo(() => sumByType(entries), [entries]);
+  // Whole-month sums, so a month that runs over two pages shows the same ones on both.
+  const monthTotals = useMemo(
+    () => new Map(groupByMonth(entries).map((month) => [month.key, sumByType(month.entries)])),
+    [entries]
   );
-  const totals = entries.reduce(
-    (acc, entry) => {
-      if (entry.type === 'expense') {
-        acc.expense += entry.amount ?? 0;
-      } else if (entry.type === 'income') {
-        acc.income += entry.amount ?? 0;
-      }
-      return acc;
-    },
-    { expense: 0, income: 0 }
-  );
-  const currencyFormatter = new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-  });
+
+  const pageCount = Math.max(1, Math.ceil(entries.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount); // deleting can empty the last page
+  const pageStart = (currentPage - 1) * PAGE_SIZE;
+  const pageEntries = entries.slice(pageStart, pageStart + PAGE_SIZE);
+  const isFiltered = Boolean(typeFilter || categoryFilter || search.trim());
+
+  function updateSavedEntries(update) {
+    queryClient.setQueryData(entriesKey, (current) => current && update(current));
+  }
 
   async function handleDelete(entryId) {
     if (!confirm('Delete this entry?')) return;
     await deleteEntry(entryId);
-    refetch();
+    updateSavedEntries((current) => current.filter((entry) => entry.id !== entryId));
   }
 
   async function handleCreateEntry(e) {
     e.preventDefault();
-    setSubmitting(true);
     setSaveError('');
     setSaved(false);
+    if (!name.trim()) {
+      setSaveError('Enter a name.');
+      return;
+    }
+    setSubmitting(true);
     try {
-      await createEntry(user.uid, {
+      const entry = await createEntry(user.uid, {
         type: entryType,
         amount: parseFloat(amount),
-        name,
+        name: name.trim(),
         category,
         date,
         description,
@@ -85,7 +127,9 @@ export default function ExpenseHistoryPage() {
       setName('');
       setDescription('');
       setSaved(true);
-      refetch();
+      updateSavedEntries((current) =>
+        [entry, ...current].sort((a, b) => b.date.toMillis() - a.date.toMillis())
+      );
     } catch (err) {
       setSaveError(err?.message ?? 'Could not save entry. Please try again.');
     } finally {
@@ -137,6 +181,7 @@ export default function ExpenseHistoryPage() {
                 <input
                   type="text"
                   required
+                  maxLength={MAX_NAME_LENGTH}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   className="w-40 rounded-md border border-gray-300 px-2 py-1.5 text-sm focus:border-indigo-400 focus:outline-none"
@@ -169,6 +214,7 @@ export default function ExpenseHistoryPage() {
               <td className="px-3 py-2 align-top">
                 <input
                   type="text"
+                  maxLength={MAX_DESCRIPTION_LENGTH}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   className="w-36 rounded-md border border-gray-300 px-2 py-1.5 text-sm focus:border-indigo-400 focus:outline-none"
@@ -180,6 +226,7 @@ export default function ExpenseHistoryPage() {
                   type="number"
                   step="0.01"
                   min="0"
+                  max={MAX_AMOUNT}
                   required
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
@@ -213,12 +260,18 @@ export default function ExpenseHistoryPage() {
               type="text"
               placeholder="Search by name..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
               className="rounded-md border border-gray-300 px-3 py-1.5 text-sm focus:border-indigo-400 focus:outline-none"
             />
             <select
               value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value)}
+              onChange={(e) => {
+                setTypeFilter(e.target.value);
+                setPage(1);
+              }}
               className="rounded-md border border-gray-300 px-3 py-1.5 text-sm focus:border-indigo-400 focus:outline-none"
             >
               <option value="">All types</option>
@@ -227,7 +280,10 @@ export default function ExpenseHistoryPage() {
             </select>
             <select
               value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
+              onChange={(e) => {
+                setCategoryFilter(e.target.value);
+                setPage(1);
+              }}
               className="rounded-md border border-gray-300 px-3 py-1.5 text-sm focus:border-indigo-400 focus:outline-none"
             >
               <option value="">All categories</option>
@@ -239,88 +295,134 @@ export default function ExpenseHistoryPage() {
             </select>
           </div>
 
-          <div className="overflow-hidden rounded-lg border bg-white shadow-sm">
-            <table className="w-full text-sm">
-              <thead className="bg-gray-50 text-left text-gray-500">
-                <tr>
-                  <th className="px-4 py-2">Date</th>
-                  <th className="px-4 py-2">Name</th>
-                  <th className="px-4 py-2">Category</th>
-                  <th className="px-4 py-2">Source</th>
-                  <th className="px-4 py-2 text-right">Amount</th>
-                  <th className="px-4 py-2"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {isError && (
+          {isError && (
+            <p className="rounded-lg border bg-white px-4 py-6 text-center text-sm text-red-600 shadow-sm">
+              {error?.message ?? 'Could not load entries.'}
+            </p>
+          )}
+          {isLoading && (
+            <p className="rounded-lg border bg-white px-4 py-6 text-center text-sm text-gray-400 shadow-sm">
+              Loading...
+            </p>
+          )}
+          {!isLoading && !isError && entries.length === 0 && (
+            <p className="rounded-lg border bg-white px-4 py-6 text-center text-sm text-gray-400 shadow-sm">
+              {isFiltered ? 'No entries match.' : 'No entries yet.'}
+            </p>
+          )}
+
+          {groupByMonth(pageEntries).map((month) => (
+            <section
+              key={month.key}
+              aria-label={month.label}
+              className="overflow-x-auto rounded-lg border bg-white shadow-sm"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1 border-b border-gray-200 px-4 py-2 text-sm">
+                <h3 className="font-semibold text-gray-800">{month.label}</h3>
+                <div className="flex gap-4 font-medium">
+                  {monthTotals.get(month.key).income > 0 && (
+                    <span className="text-emerald-600">
+                      +{currencyFormatter.format(monthTotals.get(month.key).income)}
+                    </span>
+                  )}
+                  {monthTotals.get(month.key).expense > 0 && (
+                    <span className="text-red-600">
+                      -{currencyFormatter.format(monthTotals.get(month.key).expense)}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <table className="w-full min-w-[40rem] table-fixed text-sm">
+                <thead className="bg-gray-50 text-left text-gray-500">
                   <tr>
-                    <td colSpan={6} className="px-4 py-6 text-center text-red-600">
-                      {error?.message ?? 'Could not load entries.'}
-                    </td>
+                    <th className="w-28 px-4 py-2">Date</th>
+                    <th className="px-4 py-2">Name</th>
+                    <th className="w-36 px-4 py-2">Category</th>
+                    <th className="w-32 px-4 py-2">Source</th>
+                    <th className="w-36 px-4 py-2 text-right">Amount</th>
+                    <th className="w-20 px-4 py-2"></th>
                   </tr>
-                )}
-                {isLoading && (
-                  <tr>
-                    <td colSpan={6} className="px-4 py-6 text-center text-gray-400">
-                      Loading...
-                    </td>
-                  </tr>
-                )}
-                {!isLoading && !isError && entries.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="px-4 py-6 text-center text-gray-400">
-                      No entries yet.
-                    </td>
-                  </tr>
-                )}
-                {entries.map((entry) => (
-                  <tr key={entry.id} className="border-t border-gray-200">
-                    <td className="px-4 py-2 text-gray-600">
-                      {entry.date?.toDate ? entry.date.toDate().toLocaleDateString() : ''}
-                    </td>
-                    <td className="px-4 py-2 text-gray-800">{entry.name}</td>
-                    <td className="px-4 py-2 text-gray-600">{entry.category}</td>
-                    <td className="px-4 py-2 text-gray-500">
-                      {entry.source === 'receipt' ? (
-                        <button
-                          onClick={() => handleViewReceipt(entry.receiptId)}
-                          className="text-blue-600 hover:underline"
-                        >
-                          View receipt
-                        </button>
-                      ) : (
-                        'Manual'
-                      )}
-                    </td>
-                    <td
-                      className={`px-4 py-2 text-right font-medium ${
-                        entry.type === 'expense' ? 'text-red-600' : 'text-emerald-600'
-                      }`}
-                    >
-                      {entry.type === 'expense' ? '-' : '+'}${entry.amount?.toFixed(2)}
-                    </td>
-                    <td className="px-4 py-2 text-right">
-                      <button
-                        onClick={() => handleDelete(entry.id)}
-                        className="text-xs text-gray-400 hover:text-red-600"
+                </thead>
+                <tbody>
+                  {month.entries.map((entry) => (
+                    <tr key={entry.id} className="border-t border-gray-200">
+                      <td className="px-4 py-2 text-gray-600">
+                        {formatPurchaseDate(entry.date)}
+                      </td>
+                      <td className="break-words px-4 py-2 text-gray-800">{entry.name}</td>
+                      <td className="px-4 py-2 text-gray-600">{entry.category}</td>
+                      <td className="px-4 py-2 text-gray-500">
+                        {entry.source === 'receipt' ? (
+                          <button
+                            onClick={() => handleViewReceipt(entry.receiptId)}
+                            className="text-blue-600 hover:underline"
+                          >
+                            View receipt
+                          </button>
+                        ) : (
+                          'Manual'
+                        )}
+                      </td>
+                      <td
+                        className={`px-4 py-2 text-right font-medium ${
+                          entry.type === 'expense' ? 'text-red-600' : 'text-emerald-600'
+                        }`}
                       >
-                        Delete
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div className="flex flex-col gap-3 bg-zinc-600 border-t border-slate-950 px-4 py-1 text-sm text-white sm:flex-row sm:items-center sm:justify-end">
-              <div className="flex items-center justify-between gap-6 sm:justify-start">
-                <span className="font-medium text-slate-50">Total Income</span>
-                <span className="font-medium text-emerald-300">{currencyFormatter.format(totals.income)}</span>
+                        {entry.type === 'expense' ? '-' : '+'}${entry.amount?.toFixed(2)}
+                      </td>
+                      <td className="px-4 py-2 text-right">
+                        <button
+                          onClick={() => handleDelete(entry.id)}
+                          className="text-xs text-gray-400 hover:text-red-600"
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          ))}
+
+          {pageCount > 1 && (
+            <nav aria-label="Pages" className="flex items-center justify-between text-sm text-gray-600">
+              <span>
+                {pageStart + 1}–{pageStart + pageEntries.length} of {entries.length}
+              </span>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setPage(currentPage - 1)}
+                  disabled={currentPage === 1}
+                  className="rounded-md border border-gray-300 bg-white px-3 py-1.5 hover:bg-gray-50 disabled:opacity-50"
+                >
+                  Previous
+                </button>
+                <span>
+                  Page {currentPage} of {pageCount}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPage(currentPage + 1)}
+                  disabled={currentPage === pageCount}
+                  className="rounded-md border border-gray-300 bg-white px-3 py-1.5 hover:bg-gray-50 disabled:opacity-50"
+                >
+                  Next
+                </button>
               </div>
-              <div className="hidden h-5 w-px bg-slate-200 sm:block" />
-              <div className="flex items-center justify-between gap-6 sm:justify-start">
-                <span className="font-medium text-slate-50">Total Expense</span>
-                <span className="font-medium text-rose-300">{currencyFormatter.format(totals.expense)}</span>
-              </div>
+            </nav>
+          )}
+
+          <div className="flex flex-col gap-3 rounded-lg bg-zinc-600 px-4 py-1 text-sm text-white shadow-sm sm:flex-row sm:items-center sm:justify-end">
+            <div className="flex items-center justify-between gap-6 sm:justify-start">
+              <span className="font-medium text-slate-50">Total Income</span>
+              <span className="font-medium text-emerald-300">{currencyFormatter.format(totals.income)}</span>
+            </div>
+            <div className="hidden h-5 w-px bg-slate-200 sm:block" />
+            <div className="flex items-center justify-between gap-6 sm:justify-start">
+              <span className="font-medium text-slate-50">Total Expense</span>
+              <span className="font-medium text-rose-300">{currencyFormatter.format(totals.expense)}</span>
             </div>
           </div>
 

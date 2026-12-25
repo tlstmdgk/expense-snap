@@ -15,6 +15,7 @@ import {
 } from 'recharts';
 import { fetchEntriesForAnalytics } from '../services/entriesService.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
+import { toDateInputValue } from '../utils/formatPurchaseDate.js';
 
 const COLORS = ['#3b82f6', '#ef4444', '#22c55e', '#f59e0b', '#a855f7', '#06b6d4', '#ec4899', '#84cc16'];
 
@@ -33,7 +34,7 @@ function getDateRange(rangeKey) {
     start.setMonth(0);
     start.setDate(1);
   }
-  return { startDate: start.toISOString().slice(0, 10), endDate: now.toISOString().slice(0, 10) };
+  return { startDate: toDateInputValue(start), endDate: toDateInputValue(now) };
 }
 
 /**
@@ -66,7 +67,7 @@ export default function AnalyticsPage() {
     const buckets = {};
     entries.forEach((e) => {
       const date = e.date?.toDate ? e.date.toDate() : new Date(e.date);
-      const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+      const key = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
       if (!buckets[key]) buckets[key] = { month: key, expense: 0, income: 0 };
       buckets[key][e.type] += e.amount;
     });
